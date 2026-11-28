@@ -8,29 +8,48 @@ export default async function handler(req, res) {
 
   if (req.method === 'OPTIONS') return res.status(200).end();
 
-  const REST_URL = process.env.KV_REST_API_URL || process.env.UPSTASH_REDIS_REST_URL;
-  const REST_TOKEN = process.env.KV_REST_API_TOKEN || process.env.UPSTASH_REDIS_REST_TOKEN;
+  const REST_URL = (process.env.KV_REST_API_URL || process.env.UPSTASH_REDIS_REST_URL || '').replace(/\/$/, '');
+  const REST_TOKEN = process.env.KV_REST_API_TOKEN || process.env.UPSTASH_REDIS_REST_TOKEN || '';
   const ENV_ADMIN_PIN = process.env.ADMIN_PIN || '2026';
   const STORE_KEY = 'glam_and_glow_nadine_erp_v8';
 
   if (!REST_URL || !REST_TOKEN) {
-    return res.status(200).json({ cloudConnected: false, data: null });
+    return res.status(200).json({
+      cloudConnected: false,
+      reason: 'Missing KV_REST_API_URL or KV_REST_API_TOKEN in Vercel Environment Variables',
+      data: null
+    });
   }
+
+  const parseUpstashValue = (raw) => {
+    if (!raw) return null;
+    let val = raw;
+    if (typeof val === 'string') {
+      try { val = JSON.parse(val); } catch { return null; }
+    }
+    if (typeof val === 'string') {
+      try { val = JSON.parse(val); } catch { return null; }
+    }
+    return val && typeof val === 'object' ? val : null;
+  };
 
   try {
     if (req.method === 'GET') {
-      const r = await fetch(`${REST_URL}/get/${STORE_KEY}`, {
+      const r = await fetch(`${REST_URL}/get/${encodeURIComponent(STORE_KEY)}`, {
         headers: { Authorization: `Bearer ${REST_TOKEN}` }
       });
+      if (!r.ok) {
+        const errTxt = await r.text();
+        return res.status(200).json({ cloudConnected: false, reason: errTxt, data: null });
+      }
       const json = await r.json();
-      const parsed = json && json.result
-        ? (typeof json.result === 'string' ? JSON.parse(json.result) : json.result)
-        : null;
+      const parsed = parseUpstashValue(json && json.result);
       return res.status(200).json({ cloudConnected: true, data: parsed });
     }
 
     if (req.method === 'POST') {
-      const { action, payload, pin } = req.body || {};
+      const body = typeof req.body === 'string' ? JSON.parse(req.body) : (req.body || {});
+      const { action, payload, pin } = body;
       const publicActions = [
         'ADD_BOOKING',
         'ADD_ORDER',
@@ -40,13 +59,11 @@ export default async function handler(req, res) {
       ];
       const isPublic = publicActions.includes(action);
 
-      const getRes = await fetch(`${REST_URL}/get/${STORE_KEY}`, {
+      const getRes = await fetch(`${REST_URL}/get/${encodeURIComponent(STORE_KEY)}`, {
         headers: { Authorization: `Bearer ${REST_TOKEN}` }
       });
-      const getJson = await getRes.json();
-      let current = getJson && getJson.result
-        ? (typeof getJson.result === 'string' ? JSON.parse(getJson.result) : getJson.result)
-        : {};
+      const getJson = getRes.ok ? await getRes.json() : {};
+      let current = parseUpstashValue(getJson && getJson.result) || {};
 
       const activeAdminCode = current.adminCode || ENV_ADMIN_PIN;
       if (!isPublic && pin !== activeAdminCode && pin !== ENV_ADMIN_PIN && pin !== '2026') {
@@ -130,13 +147,13 @@ export default async function handler(req, res) {
         current.clients = list.map(c => (c.id === payload.id ? { ...c, ...payload } : c));
       }
 
-      const saveRes = await fetch(`${REST_URL}/set/${STORE_KEY}`, {
+      const saveRes = await fetch(`${REST_URL}/set/${encodeURIComponent(STORE_KEY)}`, {
         method: 'POST',
         headers: {
           Authorization: `Bearer ${REST_TOKEN}`,
-          'Content-Type': 'application/json'
+          'Content-Type': 'text/plain; charset=utf-8'
         },
-        body: JSON.stringify(JSON.stringify(current))
+        body: JSON.stringify(current)
       });
 
       if (!saveRes.ok) {
