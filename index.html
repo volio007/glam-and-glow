@@ -3001,6 +3001,201 @@
       window.open(`https://wa.me/${waNum}?text=${encodeURIComponent(msg)}`, '_blank', 'noopener');
     }
 
+    // ==================== CLIENT SESSION, AUTH & VIP OFFERS ====================
+    function loadClientSession() {
+      try {
+        const raw = localStorage.getItem(CLIENT_SESSION_KEY);
+        if (!raw) return null;
+        const parsed = JSON.parse(raw);
+        if (!parsed || !parsed.id) return null;
+        const fresh = (state.clients || []).find(c => c.id === parsed.id);
+        return fresh || parsed;
+      } catch {
+        return null;
+      }
+    }
+
+    function saveClientSession(clientObj, skipPopup = false) {
+      activeClient = clientObj;
+      if (clientObj) {
+        localStorage.setItem(CLIENT_SESSION_KEY, JSON.stringify(clientObj));
+      } else {
+        localStorage.removeItem(CLIENT_SESSION_KEY);
+      }
+      updateAccountUI(skipPopup);
+      renderPromoBanners();
+      renderServices();
+      renderProducts();
+    }
+
+    window.logoutClient = function() {
+      activeClient = null;
+      localStorage.removeItem(CLIENT_SESSION_KEY);
+      renderAll(true);
+      navigateTo('home');
+      showToast(currentLang === 'en' ? 'Signed out.' : 'Déconnexion réussie.');
+    };
+
+    window.switchAuthTab = function(tab) {
+      const loginForm = document.getElementById('client-login-form');
+      const regForm = document.getElementById('client-register-form');
+      const tabLogin = document.getElementById('auth-tab-login');
+      const tabReg = document.getElementById('auth-tab-register');
+      if (!loginForm || !regForm) return;
+      if (tab === 'register') {
+        loginForm.classList.add('hidden');
+        regForm.classList.remove('hidden');
+        tabReg.className = 'py-2 rounded-full text-xs font-bold uppercase tracking-wider bg-brand-noir text-brand-gold transition';
+        tabLogin.className = 'py-2 rounded-full text-xs font-bold uppercase tracking-wider text-brand-noir transition';
+      } else {
+        regForm.classList.add('hidden');
+        loginForm.classList.remove('hidden');
+        tabLogin.className = 'py-2 rounded-full text-xs font-bold uppercase tracking-wider bg-brand-noir text-brand-gold transition';
+        tabReg.className = 'py-2 rounded-full text-xs font-bold uppercase tracking-wider text-brand-noir transition';
+      }
+    };
+
+    window.openAuthModal = function(tab = 'login', promptText = '') {
+      const modal = document.getElementById('auth-modal');
+      const banner = document.getElementById('auth-prompt-banner');
+      if (!modal) return;
+      if (banner) {
+        if (promptText) {
+          banner.textContent = promptText;
+          banner.classList.remove('hidden');
+        } else {
+          banner.classList.add('hidden');
+        }
+      }
+      switchAuthTab(tab);
+      modal.classList.remove('hidden');
+      modal.style.display = 'flex';
+    };
+
+    window.requestWelcomeCode = async function() {
+      if (!activeClient) {
+        openAuthModal('register');
+        return;
+      }
+      activeClient.welcomeCodeStatus = 'pending';
+      state.clients = (state.clients || []).map(c => (c.id === activeClient.id ? activeClient : c));
+      saveClientSession(activeClient, true);
+      await pushToCloud('UPDATE_CLIENT', activeClient);
+      showToast(currentLang === 'en' ? '🎁 Welcome Code request sent to Nadine!' : '🎁 Demande de Code Bienvenue envoyée à Nadine !');
+      openAdminWhatsAppAlert('DEMANDE CODE BIENVENUE', [
+        `Cliente : ${activeClient.name} (${activeClient.phone})`,
+        'Souhaite activer son Code Bienvenue personnel.'
+      ]);
+    };
+
+    window.requestLoyaltyActivation = async function() {
+      if (!activeClient) {
+        openAuthModal('register');
+        return;
+      }
+      activeClient.loyaltyStatus = 'pending';
+      state.clients = (state.clients || []).map(c => (c.id === activeClient.id ? activeClient : c));
+      saveClientSession(activeClient, true);
+      await pushToCloud('UPDATE_CLIENT', activeClient);
+      showToast(currentLang === 'en' ? '💳 Loyalty Card activation requested!' : '💳 Demande d’activation de carte fidélité envoyée !');
+      openAdminWhatsAppAlert('DEMANDE CARTE FIDÉLITÉ', [
+        `Cliente : ${activeClient.name} (${activeClient.phone})`,
+        'Souhaite activer sa Carte de Fidélité VIP.'
+      ]);
+    };
+
+    window.activateOfferCode = function(code) {
+      if (!code) return;
+      const cleanCode = String(code).trim().toUpperCase();
+      document.getElementById('client-notif-dropdown')?.classList.add('hidden');
+      const input = document.getElementById('promo-input');
+      if (input) input.value = cleanCode;
+      applyPromoCode(cleanCode);
+      if (cart.length > 0) {
+        document.getElementById('cart-drawer').classList.remove('hidden');
+      } else {
+        navigateTo('boutique');
+      }
+    };
+
+    window.redeemGlowReward = async function(rewardId) {
+      if (!activeClient) {
+        openAuthModal('login');
+        return;
+      }
+      const rw = (state.glowRewards || []).find(r => r.id === rewardId);
+      if (!rw) return;
+      const cost = Number(rw.costPoints) || 0;
+      const currentPts = Number(activeClient.points) || 0;
+      if (currentPts < cost) {
+        showToast(currentLang === 'en' ? 'Not enough Glow Points.' : 'Points Glow insuffisants.');
+        return;
+      }
+
+      const voucherCode = 'GLOW-' + Math.floor(1000 + Math.random() * 9000);
+      activeClient.points = currentPts - cost;
+      const newGift = {
+        id: 'glow-rw-' + Date.now(),
+        type: 'promo',
+        title: rw.title,
+        message: rw.discountFcfa > 0
+          ? `Bon d'achat de -${formatPrice(rw.discountFcfa)} généré avec vos Points Glow.`
+          : 'Soin offert en clinique (présentez ce code à Nadine lors de votre visite).',
+        code: voucherCode,
+        percent: 0,
+        fixedDiscount: Number(rw.discountFcfa) || 0,
+        expiryDate: getDefaultExpiryDate(30),
+        pages: ['boutique', 'services'],
+        targetItemIds: [],
+        date: new Date().toLocaleDateString('fr-FR'),
+        read: false,
+        popupShown: true,
+        used: false
+      };
+      activeClient.gifts = [newGift, ...(activeClient.gifts || [])];
+      state.clients = (state.clients || []).map(c => (c.id === activeClient.id ? activeClient : c));
+      saveClientSession(activeClient, true);
+      await pushToCloud('UPDATE_CLIENT', activeClient);
+      showToast(`🎉 ${rw.title} activé ! Code : ${voucherCode}`);
+    };
+
+    function getClientAllOffers() {
+      const ongoing = [];
+      const used = [];
+      const expired = [];
+      if (!activeClient) return { ongoing, used, expired };
+
+      const usedSet = new Set((activeClient.usedPromoCodes || []).map(x => String(x).toUpperCase()));
+      (activeClient.gifts || []).forEach(g => {
+        const isU = Boolean(g.used || (g.code && usedSet.has(String(g.code).toUpperCase())));
+        const isExp = isExpired(g.expiryDate);
+        if (isU) used.push(g);
+        else if (isExp) expired.push(g);
+        else ongoing.push(g);
+      });
+
+      (state.promoCampaigns || []).forEach(pc => {
+        const codeUpper = String(pc.code || '').toUpperCase();
+        const itemObj = {
+          id: pc.id,
+          type: 'promo',
+          title: pc.label || `Offre Spéciale -${pc.percent}%`,
+          message: `Code promotionnel public valable sur notre sélection.`,
+          code: codeUpper,
+          percent: Number(pc.percent) || 0,
+          fixedDiscount: 0,
+          expiryDate: pc.expiryDate || '',
+          pages: pc.pages || [],
+          targetItemIds: pc.targetItemIds || []
+        };
+        if (usedSet.has(codeUpper)) used.push(itemObj);
+        else if (pc.active === false || isExpired(pc.expiryDate)) expired.push(itemObj);
+        else ongoing.push(itemObj);
+      });
+
+      return { ongoing, used, expired };
+    }
+
     async function loadFromCloud(silent = false) {
       const badge = document.getElementById('cloud-status-badge');
       if (!silent) {
