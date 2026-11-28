@@ -945,9 +945,10 @@
         <div id="admin-dashboard" class="hidden">
           <div class="bg-brand-noir text-white rounded-3xl p-5 sm:p-6 border border-brand-gold/40 flex flex-wrap items-center justify-between gap-4 mb-6 shadow-luxury">
             <div>
-              <div class="flex items-center gap-2.5">
+              <div class="flex flex-wrap items-center gap-2.5">
                 <span class="px-3 py-1 rounded-full bg-brand-gold text-brand-noir text-[11px] font-bold uppercase tracking-wider">ERP &amp; Studio Nadine</span>
                 <span id="cloud-status-badge" class="px-3 py-1 rounded-full bg-white/10 text-brand-goldLight text-[11px] font-semibold">Synchronisation...</span>
+                <button type="button" onclick="forceSyncNow()" class="px-3 py-1 rounded-full bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold transition">🔄 Sync Cloud</button>
               </div>
               <h2 class="font-serif text-xl sm:text-2xl font-bold mt-1.5">Pilotage Clinique, Caisse &amp; Personnalisation Totale</h2>
             </div>
@@ -3034,9 +3035,11 @@
           if (badge) {
             badge.textContent = json.cloudConnected
               ? '🟢 Cloud Vercel Connecté'
-              : '🟡 Base Cloud non liée (Variables Vercel)';
+              : `🟡 ${json.reason || 'Base Cloud non liée (Variables Vercel)'}`;
           }
           return;
+        } else if (badge) {
+          badge.textContent = `🔴 Erreur API (${res.status})`;
         }
       } catch {
         if (badge) badge.textContent = '🟡 Hors-ligne / Mode Local';
@@ -3048,194 +3051,12 @@
       }
     }
 
-    window.openAuthModal = function(tab = 'login', promptMsg = '') {
-      const modal = document.getElementById('auth-modal');
-      const promptBanner = document.getElementById('auth-prompt-banner');
-      if (promptMsg) {
-        promptBanner.textContent = promptMsg;
-        promptBanner.classList.remove('hidden');
-      } else {
-        promptBanner.classList.add('hidden');
-      }
-      switchAuthTab(tab);
-      modal.classList.remove('hidden');
-      modal.style.display = 'flex';
-    };
-
-    function switchAuthTab(tab) {
-      const loginForm = document.getElementById('client-login-form');
-      const regForm = document.getElementById('client-register-form');
-      const tabLogin = document.getElementById('auth-tab-login');
-      const tabReg = document.getElementById('auth-tab-register');
-      if (tab === 'register') {
-        loginForm.classList.add('hidden');
-        regForm.classList.remove('hidden');
-        tabReg.classList.add('bg-brand-noir', 'text-brand-gold');
-        tabLogin.classList.remove('bg-brand-noir', 'text-brand-gold');
-      } else {
-        regForm.classList.add('hidden');
-        loginForm.classList.remove('hidden');
-        tabLogin.classList.add('bg-brand-noir', 'text-brand-gold');
-        tabReg.classList.remove('bg-brand-noir', 'text-brand-gold');
-      }
-    }
-
-    function loadClientSession() {
-      try {
-        const raw = localStorage.getItem(CLIENT_SESSION_KEY);
-        if (!raw) return null;
-        const parsed = JSON.parse(raw);
-        if (parsed && parsed.id) {
-          const fresh = (state.clients || []).find(c => c.id === parsed.id);
-          return fresh || parsed;
-        }
-      } catch {}
-      return null;
-    }
-
-    function saveClientSession(clientObj, skipPopup = false) {
-      activeClient = clientObj;
-      if (clientObj) {
-        localStorage.setItem(CLIENT_SESSION_KEY, JSON.stringify(clientObj));
-      } else {
-        localStorage.removeItem(CLIENT_SESSION_KEY);
-      }
-      updateAccountUI(skipPopup);
-    }
-
-    window.logoutClient = function() {
-      saveClientSession(null, true);
-      showToast(currentLang === 'en' ? 'You have signed out of your account.' : 'Vous êtes déconnectée de votre espace cliente.');
-    };
-
-    window.requestWelcomeCode = async function() {
-      if (!activeClient) return;
-      activeClient.welcomeCodeStatus = 'pending';
-      state.clients = (state.clients || []).map(c => (c.id === activeClient.id ? activeClient : c));
-      saveClientSession(activeClient, true);
-      renderAll(true);
-      await pushToCloud('UPDATE_CLIENT', activeClient);
-      showToast(currentLang === 'en' ? '🏷️ Welcome Code request sent to Nadine!' : '🏷️ Demande de Code Bienvenue envoyée à Nadine !');
-    };
-
-    window.requestLoyaltyActivation = async function() {
-      if (!activeClient) return;
-      activeClient.loyaltyStatus = 'pending';
-      state.clients = (state.clients || []).map(c => (c.id === activeClient.id ? activeClient : c));
-      saveClientSession(activeClient, true);
-      renderAll(true);
-      await pushToCloud('UPDATE_CLIENT', activeClient);
-      showToast(currentLang === 'en' ? '✨ Loyalty Card activation request sent to Nadine!' : '✨ Demande d’activation de Carte Fidélité envoyée à Nadine !');
-    };
-
-    window.redeemGlowReward = async function(rewardId) {
-      if (!activeClient) return;
-      const rw = (state.glowRewards || []).find(r => r.id === rewardId);
-      if (!rw) return;
-      const cost = Number(rw.costPoints) || 0;
-      const currentPts = Number(activeClient.points) || 0;
-      if (currentPts < cost) {
-        showToast(currentLang === 'en' ? `⚠️ You need ${cost} Glow Points for this reward.` : `⚠️ Il vous faut ${cost} Points Glow pour cette récompense.`);
-        return;
-      }
-
-      activeClient.points = currentPts - cost;
-      const code = 'GLOWPTS-' + Math.floor(1000 + Math.random() * 9000);
-      const giftItem = {
-        id: 'gift-pts-' + Date.now(),
-        type: rw.discountFcfa > 0 ? 'promo' : 'gift',
-        title: rw.title,
-        message: rw.discountFcfa > 0
-          ? `Bon d'achat de -${formatPrice(rw.discountFcfa)} échangé contre ${cost} Points Glow !`
-          : `Soin offert échangé contre ${cost} Points Glow ! Présentez ce code à la clinique.`,
-        code,
-        percent: 0,
-        fixedDiscount: Number(rw.discountFcfa) || 0,
-        expiryDate: '',
-        date: new Date().toLocaleDateString('fr-FR'),
-        read: false,
-        popupShown: true,
-        used: false
-      };
-
-      activeClient.gifts = [giftItem, ...(activeClient.gifts || [])];
-      state.clients = (state.clients || []).map(c => (c.id === activeClient.id ? activeClient : c));
-      saveClientSession(activeClient, true);
-      await pushToCloud('UPDATE_CLIENT', activeClient);
-      showToast(currentLang === 'en' ? `🎉 Reward unlocked! Code: ${code}` : `🎉 Récompense débloquée ! Code : ${code}`);
-    };
-
-    function getClientAllOffers() {
-      if (!activeClient) return { ongoing: [], used: [], expired: [] };
-      const usedSet = new Set((activeClient.usedPromoCodes || []).map(c => String(c).toUpperCase()));
-      const ongoing = [];
-      const used = [];
-      const expired = [];
-
-      (activeClient.gifts || []).forEach(g => {
-        const codeUpper = g.code ? String(g.code).toUpperCase() : '';
-        const isUsed = Boolean(g.used || (codeUpper && usedSet.has(codeUpper)));
-        const exp = isExpired(g.expiryDate);
-        const item = {
-          id: g.id,
-          source: 'vip',
-          type: g.type || 'gift',
-          title: g.title,
-          message: g.message,
-          code: codeUpper,
-          percent: Number(g.percent) || 0,
-          fixedDiscount: Number(g.fixedDiscount) || 0,
-          expiryDate: g.expiryDate || '',
-          pages: Array.isArray(g.pages) ? g.pages : [],
-          targetItemIds: Array.isArray(g.targetItemIds) ? g.targetItemIds : [],
-          date: g.date || ''
-        };
-        if (isUsed) used.push(item);
-        else if (exp) expired.push(item);
-        else ongoing.push(item);
-      });
-
-      (state.promoCampaigns || []).forEach(c => {
-        const codeUpper = String(c.code || '').toUpperCase();
-        if (!codeUpper) return;
-        if (ongoing.some(x => x.code === codeUpper) || used.some(x => x.code === codeUpper) || expired.some(x => x.code === codeUpper)) return;
-        const isUsed = usedSet.has(codeUpper);
-        const exp = c.active === false || isExpired(c.expiryDate);
-        const item = {
-          id: c.id,
-          source: 'campaign',
-          type: 'promo',
-          title: c.label || `Offre Privilège -${c.percent}%`,
-          message: `Code promotionnel valable sur la boutique (${c.percent}% de remise).`,
-          code: codeUpper,
-          percent: Number(c.percent) || 0,
-          fixedDiscount: 0,
-          expiryDate: c.expiryDate || '',
-          pages: Array.isArray(c.pages) ? c.pages : [],
-          targetItemIds: Array.isArray(c.targetItemIds) ? c.targetItemIds : [],
-          date: ''
-        };
-        if (isUsed) used.push(item);
-        else if (exp) expired.push(item);
-        else ongoing.push(item);
-      });
-
-      return { ongoing, used, expired };
-    }
-
-    window.activateOfferCode = function(code) {
-      if (!code) {
-        navigateTo('boutique');
-        return;
-      }
-      const upper = String(code).toUpperCase();
-      document.getElementById('promo-input').value = upper;
-      applyPromoCode(upper);
-      if (cart.length > 0) {
-        document.getElementById('cart-drawer').classList.remove('hidden');
-      } else {
-        navigateTo('boutique');
-        showToast(currentLang === 'en' ? `🏷️ Code ${upper} activated! Add a product to your cart to apply it.` : `🏷️ Code ${upper} activé ! Ajoutez un produit au panier pour en profiter.`);
+    window.forceSyncNow = async function() {
+      showToast('🔄 Synchronisation avec le Cloud Vercel en cours...');
+      const res = await pushToCloud('SYNC_ALL', state);
+      if (res && res.ok) {
+        await loadFromCloud(true);
+        showToast('✅ Toutes vos données sont synchronisées avec le Cloud !');
       }
     };
 
