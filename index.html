@@ -3655,6 +3655,7 @@
 
   async function pushToCloud(action, payload) {
       localStorage.setItem(LOCAL_BACKUP_KEY, JSON.stringify(state));
+      const badge = document.getElementById('cloud-status-badge');
       try {
         const res = await fetch('/api/store', {
           method: 'POST',
@@ -3667,16 +3668,24 @@
         });
         if (!res.ok) {
           const errJson = await res.json().catch(() => ({}));
+          if (badge) badge.textContent = '🔴 Erreur Sync Cloud';
+          showToast('⚠️ Sync Cloud : ' + (errJson.error || `Erreur ${res.status}`));
           return { ok: false, error: errJson.error || 'Erreur serveur' };
         }
         const data = await res.json();
+        if (data && data.cloudConnected === false) {
+          if (badge) badge.textContent = '🟡 Mode Local (Base Cloud non liée)';
+        } else if (badge) {
+          badge.textContent = '🟢 Cloud Vercel Connecté';
+        }
         if (data && data.data) {
           state = { ...structuredClone(DEFAULT_STATE), ...data.data };
           localStorage.setItem(LOCAL_BACKUP_KEY, JSON.stringify(state));
         }
         return { ok: true };
-      } catch {
-        return { ok: true };
+      } catch (err) {
+        if (badge) badge.textContent = '🟡 Hors-ligne / Mode Local';
+        return { ok: false, error: err.message };
       }
     }
 
@@ -6513,7 +6522,13 @@
         if (!inlineEditMode && document.visibilityState === 'visible') {
           loadFromCloud(true);
         }
-      }, 12000);
+      }, 8000);
+
+      window.addEventListener('focus', () => {
+        if (!inlineEditMode) {
+          loadFromCloud(true);
+        }
+      });
 
       document.addEventListener('visibilitychange', () => {
         if (document.visibilityState === 'visible' && !inlineEditMode) {
