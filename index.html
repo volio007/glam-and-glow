@@ -319,7 +319,7 @@
         <a href="#services" data-page-link="services" data-nav="services" data-editable-key="navServicesLabel" class="nav-link text-brand-noir/80 hover:text-brand-goldDark transition pb-1">Rendez-vous</a>
         <a href="#consultation" data-page-link="consultation" data-nav="consultation" data-editable-key="navConsultLabel" class="nav-link text-brand-noir/80 hover:text-brand-goldDark transition pb-1">Consultation</a>
         <a href="#boutique" data-page-link="boutique" data-nav="boutique" data-editable-key="navBoutiqueLabel" class="nav-link text-brand-noir/80 hover:text-brand-goldDark transition pb-1">Boutique</a>
-        <a href="#gifts" data-page-link="gifts" data-nav="gifts" class="nav-link text-brand-noir/80 hover:text-brand-goldDark transition pb-1 flex items-center gap-1">
+        <a href="#gifts" data-page-link="gifts" data-nav="gifts" data-editable-key="navGiftsLabel" class="nav-link text-brand-noir/80 hover:text-brand-goldDark transition pb-1 flex items-center gap-1">
           <span data-editable-key="navGiftsLabel">🎁 Cadeaux &amp; Promos</span>
           <span id="nav-gifts-badge" class="hidden px-1.5 py-0.2 rounded-full bg-rose-500 text-white text-[9px] font-bold">0</span>
         </a>
@@ -2277,6 +2277,9 @@
     let editingCaisseTxIndex = null;
     let editingActionContext = null;
     let deferredInstallPrompt = null;
+    let isSyncingToCloud = false;
+    let lastKnownUpdatedAt = '';
+    const syncChannel = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('glam_glow_sync') : null;
 
     // ==================== COMPLETE BILINGUAL DICTIONARY (FR / EN) ====================
     const I18N_STATIC = {
@@ -2607,7 +2610,6 @@
         if (dict[k]) el.innerHTML = dict[k];
       });
 
-      // Capture original French text once before translating editable elements
       document.querySelectorAll('[data-editable-key]').forEach(el => {
         if (!el.dataset.frOrig) {
           el.dataset.frOrig = el.textContent.trim();
@@ -2626,7 +2628,6 @@
         }
       });
 
-      // Update placeholders for English vs French
       const placeholders = currentLang === 'en'
         ? {
             'promo-input': '1 promo code only',
@@ -3197,12 +3198,15 @@
     }
 
     async function loadFromCloud(silent = false) {
+      if (isSyncingToCloud) return;
       const badge = document.getElementById('cloud-status-badge');
       if (!silent) {
         try {
           const localRaw = localStorage.getItem(LOCAL_BACKUP_KEY);
           if (localRaw) {
-            state = { ...structuredClone(DEFAULT_STATE), ...JSON.parse(localRaw) };
+            const parsedLocal = JSON.parse(localRaw);
+            state = { ...structuredClone(DEFAULT_STATE), ...parsedLocal };
+            if (parsedLocal.updatedAt) lastKnownUpdatedAt = parsedLocal.updatedAt;
           }
         } catch {}
       }
@@ -3212,13 +3216,16 @@
           cache: 'no-store',
           headers: { 'Cache-Control': 'no-cache, no-store, must-revalidate', 'Pragma': 'no-cache' }
         });
-        if (res.ok) {
+        if (res.ok && !isSyncingToCloud) {
           const json = await res.json();
           if (json.cloudConnected && json.data) {
+            const incomingUpdatedAt = json.data.updatedAt || '';
+            const isNewer = !lastKnownUpdatedAt || !incomingUpdatedAt || incomingUpdatedAt >= lastKnownUpdatedAt;
             const incomingStr = JSON.stringify(json.data);
             const currentStr = localStorage.getItem(LOCAL_BACKUP_KEY);
-            if (!silent || incomingStr !== currentStr) {
+            if (isNewer && (!silent || incomingStr !== currentStr)) {
               state = { ...structuredClone(DEFAULT_STATE), ...json.data };
+              if (incomingUpdatedAt) lastKnownUpdatedAt = incomingUpdatedAt;
               localStorage.setItem(LOCAL_BACKUP_KEY, incomingStr);
               activeClient = loadClientSession();
               renderAll(true);
@@ -3666,13 +3673,20 @@
         if (st && (st.x || st.y)) {
           el.style.transform = `translate(${Number(st.x) || 0}px, ${Number(st.y) || 0}px)`;
         } else {
-        el.style.transform = '';
-      }
-    });
-  }
+          el.style.transform = '';
+        }
+      });
+    }
 
-  async function pushToCloud(action, payload) {
-      localStorage.setItem(LOCAL_BACKUP_KEY, JSON.stringify(state));
+    async function pushToCloud(action, payload) {
+      isSyncingToCloud = true;
+      state.updatedAt = new Date().toISOString();
+      lastKnownUpdatedAt = state.updatedAt;
+      const serialized = JSON.stringify(state);
+      localStorage.setItem(LOCAL_BACKUP_KEY, serialized);
+      if (syncChannel) {
+        try { syncChannel.postMessage({ type: 'STATE_UPDATED', state }); } catch {}
+      }
       const badge = document.getElementById('cloud-status-badge');
       try {
         const res = await fetch('/api/store', {
@@ -3699,12 +3713,15 @@
         }
         if (data && data.data) {
           state = { ...structuredClone(DEFAULT_STATE), ...data.data };
+          if (data.data.updatedAt) lastKnownUpdatedAt = data.data.updatedAt;
           localStorage.setItem(LOCAL_BACKUP_KEY, JSON.stringify(state));
         }
         return { ok: true };
       } catch (err) {
         if (badge) badge.textContent = '🟡 Hors-ligne / Mode Local';
         return { ok: false, error: err.message };
+      } finally {
+        isSyncingToCloud = false;
       }
     }
 
@@ -6537,32 +6554,44 @@
       initPwaManifestAndInstall();
       loadFromCloud(false);
 
-      // Instant sync across open tabs on the same device
+      // Instant sync across open tabs on the same device (BroadcastChannel + storage event)
+      if (syncChannel) {
+        syncChannel.onmessage = ev => {
+          if (ev.data && ev.data.type === 'STATE_UPDATED' && ev.data.state && !inlineEditMode && !isSyncingToCloud) {
+            state = { ...structuredClone(DEFAULT_STATE), ...ev.data.state };
+            if (state.updatedAt) lastKnownUpdatedAt = state.updatedAt;
+            activeClient = loadClientSession();
+            renderAll(true);
+          }
+        };
+      }
+
       window.addEventListener('storage', e => {
-        if (e.key === LOCAL_BACKUP_KEY && e.newValue && !inlineEditMode) {
+        if (e.key === LOCAL_BACKUP_KEY && e.newValue && !inlineEditMode && !isSyncingToCloud) {
           try {
             state = { ...structuredClone(DEFAULT_STATE), ...JSON.parse(e.newValue) };
+            if (state.updatedAt) lastKnownUpdatedAt = state.updatedAt;
             activeClient = loadClientSession();
             renderAll(true);
           } catch {}
         }
       });
 
-      // Fast 2.5s cloud polling for instant client updates across phones
+      // Fast 1.5s cloud polling for real-time updates across client phones
       setInterval(() => {
-        if (!inlineEditMode && document.visibilityState === 'visible') {
+        if (!inlineEditMode && !isSyncingToCloud && document.visibilityState === 'visible') {
           loadFromCloud(true);
         }
-      }, 2500);
+      }, 1500);
 
       window.addEventListener('focus', () => {
-        if (!inlineEditMode) {
+        if (!inlineEditMode && !isSyncingToCloud) {
           loadFromCloud(true);
         }
       });
 
       document.addEventListener('visibilitychange', () => {
-        if (document.visibilityState === 'visible' && !inlineEditMode) {
+        if (document.visibilityState === 'visible' && !inlineEditMode && !isSyncingToCloud) {
           loadFromCloud(true);
         }
       });
