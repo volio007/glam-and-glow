@@ -1,0 +1,148 @@
+export default async function handler(req, res) {
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, x-admin-pin, Cache-Control');
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+  res.setHeader('Pragma', 'no-cache');
+  res.setHeader('Expires', '0');
+
+  if (req.method === 'OPTIONS') return res.status(200).end();
+
+  const REST_URL = process.env.KV_REST_API_URL || process.env.UPSTASH_REDIS_REST_URL;
+  const REST_TOKEN = process.env.KV_REST_API_TOKEN || process.env.UPSTASH_REDIS_REST_TOKEN;
+  const ENV_ADMIN_PIN = process.env.ADMIN_PIN || '2026';
+  const STORE_KEY = 'glam_and_glow_nadine_erp_v8';
+
+  if (!REST_URL || !REST_TOKEN) {
+    return res.status(200).json({ cloudConnected: false, data: null });
+  }
+
+  try {
+    if (req.method === 'GET') {
+      const r = await fetch(`${REST_URL}/get/${STORE_KEY}`, {
+        headers: { Authorization: `Bearer ${REST_TOKEN}` }
+      });
+      const json = await r.json();
+      const parsed = json && json.result
+        ? (typeof json.result === 'string' ? JSON.parse(json.result) : json.result)
+        : null;
+      return res.status(200).json({ cloudConnected: true, data: parsed });
+    }
+
+    if (req.method === 'POST') {
+      const { action, payload, pin } = req.body || {};
+      const publicActions = [
+        'ADD_BOOKING',
+        'ADD_ORDER',
+        'ADD_CONSULT',
+        'REGISTER_CLIENT',
+        'UPDATE_CLIENT'
+      ];
+      const isPublic = publicActions.includes(action);
+
+      const getRes = await fetch(`${REST_URL}/get/${STORE_KEY}`, {
+        headers: { Authorization: `Bearer ${REST_TOKEN}` }
+      });
+      const getJson = await getRes.json();
+      let current = getJson && getJson.result
+        ? (typeof getJson.result === 'string' ? JSON.parse(getJson.result) : getJson.result)
+        : {};
+
+      const activeAdminCode = current.adminCode || ENV_ADMIN_PIN;
+      if (!isPublic && pin !== activeAdminCode && pin !== ENV_ADMIN_PIN) {
+        return res.status(401).json({ error: 'Code Admin incorrect' });
+      }
+
+      if (action === 'SYNC_ALL') {
+        current = {
+          ...current,
+          ...payload,
+          hiddenPages: Array.isArray(payload.hiddenPages) ? payload.hiddenPages : (current.hiddenPages || []),
+          pageWidgets: Array.isArray(payload.pageWidgets) ? payload.pageWidgets : (current.pageWidgets || []),
+          glowRewards: Array.isArray(payload.glowRewards) ? payload.glowRewards : (current.glowRewards || []),
+          caisseTransactions: Array.isArray(payload.caisseTransactions) ? payload.caisseTransactions : (current.caisseTransactions || []),
+          expenses: Array.isArray(payload.expenses) ? payload.expenses : (current.expenses || []),
+          expenseCategories: Array.isArray(payload.expenseCategories) ? payload.expenseCategories : (current.expenseCategories || []),
+          loanPeople: Array.isArray(payload.loanPeople) ? payload.loanPeople : (current.loanPeople || []),
+          loans: Array.isArray(payload.loans) ? payload.loans : (current.loans || []),
+          updatedAt: new Date().toISOString()
+        };
+      } else if (action === 'ADD_BOOKING') {
+        current.bookings = [payload, ...(Array.isArray(current.bookings) ? current.bookings : [])];
+        if (payload.clientId && Array.isArray(current.clients)) {
+          const pts = Number(payload.pointsEarned) || 50;
+          current.clients = current.clients.map(c =>
+            c.id === payload.clientId
+              ? {
+                  ...c,
+                  points: (c.points || 0) + pts,
+                  loyaltyVisits: c.loyaltyStatus === 'active' ? (c.loyaltyVisits || 0) + 1 : (c.loyaltyVisits || 0)
+                }
+              : c
+          );
+        }
+      } else if (action === 'ADD_ORDER') {
+        current.orders = [payload, ...(Array.isArray(current.orders) ? current.orders : [])];
+        if (payload.clientId && Array.isArray(current.clients)) {
+          const pts = Number(payload.pointsEarned) || 20;
+          const usedCode = payload.promoCode ? String(payload.promoCode).toUpperCase() : '';
+          current.clients = current.clients.map(c => {
+            if (c.id !== payload.clientId) return c;
+            const nextUsed = usedCode ? Array.from(new Set([...(c.usedPromoCodes || []), usedCode])) : (c.usedPromoCodes || []);
+            const nextGifts = usedCode && Array.isArray(c.gifts)
+              ? c.gifts.map(g => (g.code && g.code.toUpperCase() === usedCode ? { ...g, used: true } : g))
+              : (c.gifts || []);
+            return { ...c, points: (c.points || 0) + pts, usedPromoCodes: nextUsed, gifts: nextGifts };
+          });
+        }
+      } else if (action === 'ADD_CONSULT') {
+        current.consultations = [payload, ...(Array.isArray(current.consultations) ? current.consultations : [])];
+        if (payload.clientId && Array.isArray(current.clients)) {
+          const pts = Number(payload.pointsEarned) || 30;
+          current.clients = current.clients.map(c =>
+            c.id === payload.clientId ? { ...c, points: (c.points || 0) + pts } : c
+          );
+        }
+      } else if (action === 'REGISTER_CLIENT') {
+        const list = Array.isArray(current.clients) ? current.clients : [];
+        const cleanName = String(payload.name || '').trim().toLowerCase();
+        const cleanPhone = String(payload.phone || '').trim().toLowerCase();
+        const digitsPhone = String(payload.phoneNormalized || '').replace(/[^0-9]/g, '');
+        if (cleanName.includes('admin') || cleanPhone.includes('admin')) {
+          return res.status(403).json({ error: 'Identifiant réservé à l’administration.' });
+        }
+        if (!/^[0-9]{6,18}$/.test(digitsPhone)) {
+          return res.status(400).json({ error: 'Le numéro de téléphone doit contenir uniquement des chiffres.' });
+        }
+        const exists = list.some(c => c.phoneNormalized === digitsPhone);
+        if (exists) {
+          return res.status(409).json({ error: 'Un compte existe déjà avec ce numéro.' });
+        }
+        current.clients = [{ ...payload, phoneNormalized: digitsPhone }, ...list];
+      } else if (action === 'UPDATE_CLIENT') {
+        const cleanName = String(payload.name || '').trim().toLowerCase();
+        const cleanPhone = String(payload.phone || '').trim().toLowerCase();
+        if (cleanName.includes('admin') || cleanPhone.includes('admin')) {
+          return res.status(403).json({ error: 'Nom réservé à l’administration.' });
+        }
+        const list = Array.isArray(current.clients) ? current.clients : [];
+        current.clients = list.map(c => (c.id === payload.id ? { ...c, ...payload } : c));
+      }
+
+      await fetch(`${REST_URL}/set/${STORE_KEY}`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${REST_TOKEN}`,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify(JSON.stringify(current))
+      });
+
+      return res.status(200).json({ ok: true, cloudConnected: true, data: current });
+    }
+
+    return res.status(405).json({ error: 'Method not allowed' });
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
+}
