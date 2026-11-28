@@ -3210,7 +3210,7 @@
       try {
         const res = await fetch(`/api/store?_t=${Date.now()}`, {
           cache: 'no-store',
-          headers: { 'Cache-Control': 'no-cache' }
+          headers: { 'Cache-Control': 'no-cache, no-store, must-revalidate', 'Pragma': 'no-cache' }
         });
         if (res.ok) {
           const json = await res.json();
@@ -6537,11 +6537,23 @@
       initPwaManifestAndInstall();
       loadFromCloud(false);
 
+      // Instant sync across open tabs on the same device
+      window.addEventListener('storage', e => {
+        if (e.key === LOCAL_BACKUP_KEY && e.newValue && !inlineEditMode) {
+          try {
+            state = { ...structuredClone(DEFAULT_STATE), ...JSON.parse(e.newValue) };
+            activeClient = loadClientSession();
+            renderAll(true);
+          } catch {}
+        }
+      });
+
+      // Fast 2.5s cloud polling for instant client updates across phones
       setInterval(() => {
         if (!inlineEditMode && document.visibilityState === 'visible') {
           loadFromCloud(true);
         }
-      }, 6000);
+      }, 2500);
 
       window.addEventListener('focus', () => {
         if (!inlineEditMode) {
