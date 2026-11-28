@@ -16,10 +16,25 @@ module.exports = async function handler(req, res) {
   if (!REST_URL || !REST_TOKEN) {
     return res.status(200).json({
       cloudConnected: false,
-      reason: 'Missing KV_REST_API_URL or KV_REST_API_TOKEN in Vercel Environment Variables',
+      reason: 'Variables KV_REST_API_URL / KV_REST_API_TOKEN manquantes sur Vercel',
       data: null
     });
   }
+
+  const runRedisCommand = async (cmdArray) => {
+    const r = await fetch(REST_URL, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${REST_TOKEN}`,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify(cmdArray)
+    });
+    const text = await r.text();
+    let json = {};
+    try { json = JSON.parse(text); } catch { json = { error: text }; }
+    return { ok: r.ok && !json.error, status: r.status, result: json.result, error: json.error || text };
+  };
 
   const parseUpstashValue = (raw) => {
     if (!raw) return null;
@@ -35,15 +50,15 @@ module.exports = async function handler(req, res) {
 
   try {
     if (req.method === 'GET') {
-      const r = await fetch(`${REST_URL}/get/${encodeURIComponent(STORE_KEY)}`, {
-        headers: { Authorization: `Bearer ${REST_TOKEN}` }
-      });
-      if (!r.ok) {
-        const errTxt = await r.text();
-        return res.status(200).json({ cloudConnected: false, reason: errTxt, data: null });
+      const getCmd = await runRedisCommand(['GET', STORE_KEY]);
+      if (!getCmd.ok) {
+        return res.status(200).json({
+          cloudConnected: false,
+          reason: `Upstash GET error: ${getCmd.error}`,
+          data: null
+        });
       }
-      const json = await r.json();
-      const parsed = parseUpstashValue(json && json.result);
+      const parsed = parseUpstashValue(getCmd.result);
       return res.status(200).json({ cloudConnected: true, data: parsed });
     }
 
@@ -59,11 +74,8 @@ module.exports = async function handler(req, res) {
       ];
       const isPublic = publicActions.includes(action);
 
-      const getRes = await fetch(`${REST_URL}/get/${encodeURIComponent(STORE_KEY)}`, {
-        headers: { Authorization: `Bearer ${REST_TOKEN}` }
-      });
-      const getJson = getRes.ok ? await getRes.json() : {};
-      let current = parseUpstashValue(getJson && getJson.result) || {};
+      const getCmd = await runRedisCommand(['GET', STORE_KEY]);
+      let current = getCmd.ok ? (parseUpstashValue(getCmd.result) || {}) : {};
 
       const activeAdminCode = current.adminCode || ENV_ADMIN_PIN;
       if (!isPublic && pin !== activeAdminCode && pin !== ENV_ADMIN_PIN && pin !== '2026') {
@@ -147,18 +159,9 @@ module.exports = async function handler(req, res) {
         current.clients = list.map(c => (c.id === payload.id ? { ...c, ...payload } : c));
       }
 
-      const saveRes = await fetch(`${REST_URL}/set/${encodeURIComponent(STORE_KEY)}`, {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${REST_TOKEN}`,
-          'Content-Type': 'text/plain; charset=utf-8'
-        },
-        body: JSON.stringify(current)
-      });
-
-      if (!saveRes.ok) {
-        const errText = await saveRes.text();
-        return res.status(502).json({ error: 'Upstash Redis error: ' + errText });
+      const setCmd = await runRedisCommand(['SET', STORE_KEY, JSON.stringify(current)]);
+      if (!setCmd.ok) {
+        return res.status(502).json({ error: 'Upstash SET error: ' + setCmd.error });
       }
 
       return res.status(200).json({ ok: true, cloudConnected: true, data: current });
