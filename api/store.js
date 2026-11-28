@@ -2,7 +2,7 @@ module.exports = async function handler(req, res) {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type, x-admin-pin, Cache-Control');
-  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate, max-age=0');
   res.setHeader('Pragma', 'no-cache');
   res.setHeader('Expires', '0');
 
@@ -32,7 +32,11 @@ module.exports = async function handler(req, res) {
     });
     const text = await r.text();
     let json = {};
-    try { json = JSON.parse(text); } catch { json = { error: text }; }
+    try {
+      json = JSON.parse(text);
+    } catch {
+      json = { error: text };
+    }
     return { ok: r.ok && !json.error, status: r.status, result: json.result, error: json.error || text };
   };
 
@@ -40,10 +44,18 @@ module.exports = async function handler(req, res) {
     if (!raw) return null;
     let val = raw;
     if (typeof val === 'string') {
-      try { val = JSON.parse(val); } catch { return null; }
+      try {
+        val = JSON.parse(val);
+      } catch {
+        return null;
+      }
     }
     if (typeof val === 'string') {
-      try { val = JSON.parse(val); } catch { return null; }
+      try {
+        val = JSON.parse(val);
+      } catch {
+        return null;
+      }
     }
     return val && typeof val === 'object' ? val : null;
   };
@@ -101,7 +113,7 @@ module.exports = async function handler(req, res) {
         current.bookings = [payload, ...(Array.isArray(current.bookings) ? current.bookings : [])];
         if (payload.clientId && Array.isArray(current.clients)) {
           const pts = Number(payload.pointsEarned) || 50;
-          current.clients = current.clients.map(c =>
+          current.clients = current.clients.map((c) =>
             c.id === payload.clientId
               ? {
                   ...c,
@@ -111,28 +123,34 @@ module.exports = async function handler(req, res) {
               : c
           );
         }
+        current.updatedAt = new Date().toISOString();
       } else if (action === 'ADD_ORDER') {
         current.orders = [payload, ...(Array.isArray(current.orders) ? current.orders : [])];
         if (payload.clientId && Array.isArray(current.clients)) {
           const pts = Number(payload.pointsEarned) || 20;
           const usedCode = payload.promoCode ? String(payload.promoCode).toUpperCase() : '';
-          current.clients = current.clients.map(c => {
+          current.clients = current.clients.map((c) => {
             if (c.id !== payload.clientId) return c;
-            const nextUsed = usedCode ? Array.from(new Set([...(c.usedPromoCodes || []), usedCode])) : (c.usedPromoCodes || []);
-            const nextGifts = usedCode && Array.isArray(c.gifts)
-              ? c.gifts.map(g => (g.code && g.code.toUpperCase() === usedCode ? { ...g, used: true } : g))
-              : (c.gifts || []);
+            const nextUsed = usedCode
+              ? Array.from(new Set([...(c.usedPromoCodes || []), usedCode]))
+              : (c.usedPromoCodes || []);
+            const nextGifts =
+              usedCode && Array.isArray(c.gifts)
+                ? c.gifts.map((g) => (g.code && g.code.toUpperCase() === usedCode ? { ...g, used: true } : g))
+                : (c.gifts || []);
             return { ...c, points: (c.points || 0) + pts, usedPromoCodes: nextUsed, gifts: nextGifts };
           });
         }
+        current.updatedAt = new Date().toISOString();
       } else if (action === 'ADD_CONSULT') {
         current.consultations = [payload, ...(Array.isArray(current.consultations) ? current.consultations : [])];
         if (payload.clientId && Array.isArray(current.clients)) {
           const pts = Number(payload.pointsEarned) || 30;
-          current.clients = current.clients.map(c =>
+          current.clients = current.clients.map((c) =>
             c.id === payload.clientId ? { ...c, points: (c.points || 0) + pts } : c
           );
         }
+        current.updatedAt = new Date().toISOString();
       } else if (action === 'REGISTER_CLIENT') {
         const list = Array.isArray(current.clients) ? current.clients : [];
         const cleanName = String(payload.name || '').trim().toLowerCase();
@@ -144,11 +162,12 @@ module.exports = async function handler(req, res) {
         if (!/^[0-9]{6,18}$/.test(digitsPhone)) {
           return res.status(400).json({ error: 'Le numéro de téléphone doit contenir uniquement des chiffres.' });
         }
-        const exists = list.some(c => c.phoneNormalized === digitsPhone);
+        const exists = list.some((c) => c.phoneNormalized === digitsPhone);
         if (exists) {
           return res.status(409).json({ error: 'Un compte existe déjà avec ce numéro.' });
         }
         current.clients = [{ ...payload, phoneNormalized: digitsPhone }, ...list];
+        current.updatedAt = new Date().toISOString();
       } else if (action === 'UPDATE_CLIENT') {
         const cleanName = String(payload.name || '').trim().toLowerCase();
         const cleanPhone = String(payload.phone || '').trim().toLowerCase();
@@ -156,7 +175,8 @@ module.exports = async function handler(req, res) {
           return res.status(403).json({ error: 'Nom réservé à l’administration.' });
         }
         const list = Array.isArray(current.clients) ? current.clients : [];
-        current.clients = list.map(c => (c.id === payload.id ? { ...c, ...payload } : c));
+        current.clients = list.map((c) => (c.id === payload.id ? { ...c, ...payload } : c));
+        current.updatedAt = new Date().toISOString();
       }
 
       const setCmd = await runRedisCommand(['SET', STORE_KEY, JSON.stringify(current)]);
