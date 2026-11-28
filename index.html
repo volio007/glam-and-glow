@@ -3032,12 +3032,14 @@
             renderAll(true);
           }
           if (badge) {
-            badge.textContent = json.cloudConnected ? '🟢 Cloud Vercel Connecté' : '🟡 Mode Local';
+            badge.textContent = json.cloudConnected
+              ? '🟢 Cloud Vercel Connecté'
+              : '🟡 Base Cloud non liée (Variables Vercel)';
           }
           return;
         }
       } catch {
-        if (badge) badge.textContent = '🟡 Mode Local';
+        if (badge) badge.textContent = '🟡 Hors-ligne / Mode Local';
       }
 
       if (!silent) {
@@ -3674,7 +3676,8 @@
         }
         const data = await res.json();
         if (data && data.cloudConnected === false) {
-          if (badge) badge.textContent = '🟡 Mode Local (Base Cloud non liée)';
+          if (badge) badge.textContent = '🟡 Base Cloud non liée (Variables Vercel)';
+          showToast('⚠️ Mode Local : liez Upstash Redis dans Vercel → Storage puis cliquez Redeploy.');
         } else if (badge) {
           badge.textContent = '🟢 Cloud Vercel Connecté';
         }
@@ -5385,12 +5388,12 @@
           const img = new Image();
           img.onload = () => {
             const canvas = document.createElement('canvas');
-            const maxW = 900;
+            const maxW = 720;
             const scale = Math.min(1, maxW / img.width);
             canvas.width = img.width * scale;
             canvas.height = img.height * scale;
             canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
-            resolve(canvas.toDataURL('image/jpeg', 0.8));
+            resolve(canvas.toDataURL('image/jpeg', 0.72));
           };
           img.src = ev.target.result;
         };
@@ -6522,7 +6525,7 @@
         if (!inlineEditMode && document.visibilityState === 'visible') {
           loadFromCloud(true);
         }
-      }, 8000);
+      }, 6000);
 
       window.addEventListener('focus', () => {
         if (!inlineEditMode) {
